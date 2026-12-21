@@ -18,7 +18,11 @@ Built with Vite (plain JavaScript), Supabase (database + login) and Netlify (hos
 - Chase PDF statements (tested on a United Club statement; totals match the statement to the cent).
 - American Express PDF statements (tested on a Platinum statement; charges, fees, interest and payments match to the cent).
 - Most other bank PDFs whose transaction lines look like `MM/DD  DESCRIPTION  AMOUNT` work through the same reader.
-- CSV exports with Date, Description and Amount (or Debit/Credit) columns. Charges that arrive as negative numbers (Chase, Discover CSVs) are flipped automatically.
+- Chase and Amex **activity CSV downloads**, for charges since your last statement (for example, the gap between an early-December closing date and year end). Other CSVs with Date, Description and Amount (or Debit/Credit) columns work too. Charges that arrive as negative numbers (Chase, Discover) are flipped automatically.
+
+### Overlapping files
+
+You can upload an activity CSV now and the real PDF statement later, or overlapping date ranges. Transactions already in the app from another file are skipped and keep their company. A match is the same card, the same amount, and a date within 4 days, where the descriptions share a word (or the date is identical). The upload screen shows how many will be skipped before you import.
 
 Amounts are stored as: positive = charge, negative = credit or payment.
 

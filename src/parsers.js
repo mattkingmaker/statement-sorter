@@ -219,25 +219,43 @@ export function parseCsv(text, fileName = '') {
   const result = { fileName, issuer: 'CSV', productName: null, last4: null, periodStart: null, periodEnd: null, transactions: [], warnings: [] };
   if (rows.length < 2) { result.warnings.push('The CSV file is empty.'); return result; }
   const header = rows[0].map(h => h.trim().toLowerCase());
-  const find = (...names) => header.findIndex(h => names.some(n => h === n || h.includes(n)));
+  // Find a column by name, trying the names in order: exact match first, then "contains".
+  const find = (...names) => {
+    for (const n of names) { const i = header.indexOf(n); if (i >= 0) return i; }
+    for (const n of names) { const i = header.findIndex(h => h.includes(n)); if (i >= 0) return i; }
+    return -1;
+  };
+  const has = n => header.includes(n);
+
+  // Chase activity CSV: Transaction Date, Post Date, Description, Category, Type, Amount, Memo (charges negative).
+  // Amex activity CSV: Date, Description, [Card Member, Account #,] Amount, [Extended Details, ...] (charges positive).
+  const isChase = has('post date') && has('type') && has('amount');
+  const isAmex = !isChase && (has('extended details') || has('appears on your statement as') || has('card member') || has('account #'));
+  if (isChase) result.issuer = 'Chase';
+  if (isAmex) result.issuer = 'American Express';
+
   const iDate = find('transaction date', 'trans. date', 'trans date', 'date');
-  const iDesc = find('description', 'merchant', 'payee', 'name', 'details');
-  const iAmt = header.findIndex(h => h === 'amount' || h.includes('amount'));
-  const iDebit = find('debit', 'charge');
-  const iCredit = find('credit', 'payment');
-  const iType = header.findIndex(h => h === 'type' || h === 'transaction type');
-  const iCard = find('card no', 'card number', 'account number', 'card');
+  const iDesc = find('description', 'appears on your statement as', 'merchant', 'payee', 'name');
+  const iAmt = find('amount');
+  const iDebit = find('debit');
+  const iCredit = find('credit');
+  const iType = find('type', 'transaction type');
+  const iCard = find('account #', 'card no', 'card number', 'account number');
   if (iDate < 0 || iDesc < 0 || (iAmt < 0 && iDebit < 0)) {
     result.warnings.push('Could not find Date, Description and Amount columns in this CSV.');
     return result;
   }
+  // Card digits: from an account column, or from a Chase-style file name like "Chase7107_Activity_2026.CSV".
+  const fn = fileName.match(/(?:chase|card|acct|account)[ _-]*(\d{4,5})\D/i);
+  if (fn) result.last4 = fn[1];
+
   const parsed = [];
   for (const r of rows.slice(1)) {
     const date = normDate(r[iDate]);
-    const description = (r[iDesc] || '').trim();
+    const description = (r[iDesc] || '').trim().replace(/\s+/g, ' ');
     if (!date || !description) continue;
     let amount;
-    if (iAmt >= 0 && iDebit < 0) amount = parseAmount(r[iAmt]);
+    if (iAmt >= 0) amount = parseAmount(r[iAmt]);
     else {
       const d = parseAmount(r[iDebit]); const c = parseAmount(r[iCredit]);
       amount = (Number.isFinite(d) ? Math.abs(d) : 0) - (Number.isFinite(c) ? Math.abs(c) : 0);
@@ -245,11 +263,11 @@ export function parseCsv(text, fileName = '') {
     if (!Number.isFinite(amount)) continue;
     const type = iType >= 0 ? (r[iType] || '').trim().toLowerCase() : '';
     parsed.push({ date, description, amount, type });
-    if (!result.last4 && iCard >= 0) { const m = String(r[iCard] || '').match(/(\d{4})\s*$/); if (m) result.last4 = m[1]; }
+    if (!result.last4 && iCard >= 0) { const m = String(r[iCard] || '').match(/(\d{4,5})\s*$/); if (m) result.last4 = m[1]; }
   }
-  // Chase/Discover-style CSVs show purchases as negative numbers. If most rows are negative, flip signs.
+  // Chase/Discover-style CSVs show charges as negative numbers; flip them to the app's convention.
   const negatives = parsed.filter(t => t.amount < 0).length;
-  const flip = iAmt >= 0 && iDebit < 0 && negatives > parsed.length / 2;
+  const flip = isChase || (!isAmex && iAmt >= 0 && negatives > parsed.length / 2);
   for (const t of parsed) {
     const amount = flip ? -t.amount : t.amount;
     let kind;
@@ -262,8 +280,44 @@ export function parseCsv(text, fileName = '') {
   const dates = result.transactions.map(t => t.date).sort();
   result.periodStart = dates[0] || null;
   result.periodEnd = dates[dates.length - 1] || null;
-  if (flip) result.warnings.push('Amounts in this CSV were negative for charges, so signs were flipped.');
+  if (flip && !isChase) result.warnings.push('Amounts in this CSV were negative for charges, so signs were flipped.');
   return result;
+}
+
+// Finds rows that are already in the app from a different file, e.g. an activity CSV imported in
+// December and the PDF statement uploaded in January. Descriptions differ between the two, so match on
+// card + exact amount + date within a few days, one-to-one (two identical $2,580 charges need two matches).
+const words = d => new Set(d.toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(w => w.length >= 3));
+function similar(a, b) {
+  const wa = words(a);
+  for (const w of words(b)) if (wa.has(w)) return true;
+  return false;
+}
+
+export function splitDuplicates(cardId, txns, existing, days = 4) {
+  const pool = new Map();
+  for (const e of existing) {
+    if (e.card_id !== cardId) continue;
+    const k = e.amount.toFixed(2);
+    if (!pool.has(k)) pool.set(k, []);
+    pool.get(k).push({ t: e, used: false, ms: Date.parse(e.txn_date) });
+  }
+  const fresh = [], dupes = [];
+  const limit = days * 86400000;
+  for (const t of txns) {
+    const cands = pool.get(t.amount.toFixed(2)) || [];
+    const ms = Date.parse(t.date);
+    let best = null;
+    for (const c of cands) {
+      if (c.used) continue;
+      const d = Math.abs(c.ms - ms);
+      // Same day and amount counts as a match; otherwise the descriptions must share a word.
+      if (d <= limit && (d === 0 || similar(t.description, c.t.description)) && (!best || d < best.d)) best = { c, d };
+    }
+    if (best) { best.c.used = true; dupes.push({ incoming: t, existing: best.c.t }); }
+    else fresh.push(t);
+  }
+  return { fresh, dupes };
 }
 
 // Stable fingerprint so re-uploading the same statement does not create duplicates.

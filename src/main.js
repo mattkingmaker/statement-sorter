@@ -1,7 +1,7 @@
 import './style.css';
 import { store, CONFIGURED, DEMO } from './store.js';
 import { COMPANIES } from './companies.js';
-import { parsePdf, parseCsv, fingerprintAll } from './parsers.js';
+import { parsePdf, parseCsv, fingerprintAll, splitDuplicates } from './parsers.js';
 import { exportCsv, exportExcel } from './export.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -419,7 +419,7 @@ function openUpload() {
       <h2>Upload statements</h2>
       <label class="drop" id="drop">
         <input type="file" id="files" accept=".pdf,.csv,application/pdf,text/csv" multiple hidden />
-        <b>Drop statement PDFs or CSVs here</b><span class="muted">or click to choose files</span>
+        <b>Drop statement PDFs or activity CSVs here</b><span class="muted">or click to choose files. For charges since your last statement, download your card's recent activity as CSV.</span>
       </label>
       <div id="parsed"></div>
       <div class="modal-actions">
@@ -472,9 +472,15 @@ function openUpload() {
           </select>
         </label>
         <label class="newname" ${match ? 'hidden' : ''}>New card name<input class="name" value="${esc(suggestCardName(p))}" /></label>
-      </div>` : ''}`;
+      </div>
+      <p class="dupes muted"></p>` : ''}`;
     const pick = $('.pick', box);
-    if (pick) pick.onchange = () => { $('.newname', box).hidden = pick.value !== '__new'; };
+    const showDupes = () => {
+      const el = $('.dupes', box);
+      const n = pick.value === '__new' ? 0 : splitDuplicates(pick.value, p.transactions, data.transactions).dupes.length;
+      el.textContent = n ? `${n} of these are already in the app (from another statement or download) and will be skipped.` : '';
+    };
+    if (pick) { pick.onchange = () => { $('.newname', box).hidden = pick.value !== '__new'; showDupes(); }; showDupes(); }
   }
 
   $('#up-import').onclick = async () => {
@@ -493,11 +499,15 @@ function openUpload() {
           if (!card) { card = await store.createCard(name, p.last4); data.cards.push(card); createdByName[name] = card; }
           cardId = card.id;
         }
-        const rows = fingerprintAll(cardId, p.transactions);
-        const { statement, inserted } = await store.importStatement(cardId, p, rows);
+        // Fingerprint the whole file first so occurrence counters stay stable, then drop rows that are
+        // already in the app from a different file (activity CSV vs. the later PDF statement).
+        const all = fingerprintAll(cardId, p.transactions);
+        const { fresh } = splitDuplicates(cardId, all, data.transactions);
+        let statement = null, inserted = [];
+        if (fresh.length) ({ statement, inserted } = await store.importStatement(cardId, p, fresh));
         if (statement) data.statements.unshift(statement);
         data.transactions.push(...inserted);
-        added += inserted.length; skipped += rows.length - inserted.length;
+        added += inserted.length; skipped += all.length - inserted.length;
         entry.done = true;
       }
       modal.close();
