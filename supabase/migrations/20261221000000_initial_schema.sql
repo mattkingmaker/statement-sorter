@@ -1,4 +1,5 @@
--- Statement Sorter schema. Paste this whole file into Supabase > SQL Editor > New query, then Run.
+-- Statement Sorter schema. Supabase's GitHub integration applies this automatically on push to main
+-- ("Deploy to production"). Or paste it into Supabase > SQL Editor and Run; it is safe to run more than once.
 -- Every row belongs to the signed-in user, and row level security keeps each user to their own rows.
 
 create table if not exists public.cards (

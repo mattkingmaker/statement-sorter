@@ -1,5 +1,5 @@
 // The companies a transaction can be assigned to. `key` is the keyboard shortcut.
-// If you change a name here, also update the check constraint in supabase/schema.sql.
+// If you change a name here, also add a migration in supabase/migrations/ that updates the company check constraint.
 export const COMPANIES = [
   { name: 'Kingmaker', key: '1', color: '#2563eb' },
   { name: 'MJW', key: '2', color: '#7c3aed' },

@@ -27,7 +27,9 @@ Amounts are stored as: positive = charge, negative = credit or payment.
 ### 1. Supabase
 
 1. Create a project at [supabase.com](https://supabase.com) (free tier is fine).
-2. **SQL Editor → New query:** paste all of [`supabase/schema.sql`](supabase/schema.sql) and click **Run**.
+2. Create the tables, either way:
+   - **GitHub integration (automatic):** in **Project Settings → Integrations → GitHub**, connect this repo with working directory `.`, and turn on **Deploy to production** with production branch `main`. Every migration in `supabase/migrations/` is applied on push. To apply the first one, push any commit or redeploy from the Supabase dashboard.
+   - **By hand:** **SQL Editor → New query:** paste all of [`supabase/migrations/20261221000000_initial_schema.sql`](supabase/migrations/20261221000000_initial_schema.sql) and click **Run**. It is safe to run more than once.
 3. **Authentication → Users → Add user → Create new user:** enter your email and a password and tick **Auto Confirm User**.
 4. **Authentication → Sign In / Providers:** turn **off** "Allow new users to sign up", so nobody else can create an account.
 5. **Project Settings → API Keys** (or **Data API**): copy the **Project URL** and the **publishable** key (`sb_publishable_…`) or legacy **anon** key. Both are safe in the browser; row level security limits every row to its owner.
@@ -54,4 +56,4 @@ npm run dev
 
 ## Changing the companies
 
-Edit `src/companies.js`, then update the `company` check constraint in `supabase/schema.sql` and run the changed constraint in the Supabase SQL editor.
+Edit `src/companies.js`, then add a new migration file in `supabase/migrations/` that changes the `company` check constraint on `transactions`.
