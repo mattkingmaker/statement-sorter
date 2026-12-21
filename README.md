@@ -16,9 +16,10 @@ Built with Vite (plain JavaScript), Supabase (database + login) and Netlify (hos
 ### Supported statements
 
 - Chase PDF statements (tested on a United Club statement; totals match the statement to the cent).
+- Apple Card PDF statements (tested on a November statement; charges plus the monthly installment equal the statement balance to the cent). Other cardholders' charges are tagged with their name, and only this month's installment is imported, not the original financed amount. Apple Card prints no card number, so the card is matched by name.
 - American Express PDF statements (tested on a Platinum statement; charges, fees, interest and payments match to the cent).
 - Most other bank PDFs whose transaction lines look like `MM/DD  DESCRIPTION  AMOUNT` work through the same reader.
-- Chase and Amex **activity CSV downloads**, for charges since your last statement (for example, the gap between an early-December closing date and year end). Other CSVs with Date, Description and Amount (or Debit/Credit) columns work too. Charges that arrive as negative numbers (Chase, Discover) are flipped automatically.
+- Chase, Amex and Apple Card **activity CSV downloads** (Apple Card: Wallet → Card Balance → a month → Export Transactions), for charges since your last statement (for example, the gap between an early-December closing date and year end). Other CSVs with Date, Description and Amount (or Debit/Credit) columns work too. Charges that arrive as negative numbers (Chase, Discover) are flipped automatically.
 
 ### Overlapping files
 

@@ -459,7 +459,9 @@ function openUpload() {
   function renderParsed({ p, box }) {
     const n = k => p.transactions.filter(t => t.kind === k).length;
     const sum = k => p.transactions.filter(t => t.kind === k).reduce((a, t) => a + t.amount, 0);
-    const match = data.cards.find(c => p.last4 && c.last4 === p.last4);
+    // Match a card by its digits, or by name for issuers that print none (Apple Card).
+    const match = data.cards.find(c => p.last4 && c.last4 === p.last4)
+      || (!p.last4 ? data.cards.find(c => !c.last4 && c.name === suggestCardName(p)) : null);
     box.innerHTML = `
       <p><b>${esc(p.fileName)}</b> <span class="muted">${esc(p.issuer)}${p.productName ? ' ' + esc(p.productName) : ''}${p.last4 ? ' · ending ' + esc(p.last4) : ''}${p.periodStart ? ` · ${fmtDate(p.periodStart)} to ${fmtDate(p.periodEnd)}` : ''}</span></p>
       <p>${n('purchase')} purchases (${money(sum('purchase'))})${n('credit') ? `, ${n('credit')} credits (${money(sum('credit'))})` : ''}${n('fee') + n('interest') ? `, ${n('fee') + n('interest')} fees/interest` : ''}${n('payment') ? `, ${n('payment')} payments (hidden by default)` : ''}</p>

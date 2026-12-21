@@ -93,7 +93,8 @@ export async function parsePdf(pdfjs, data, fileName = '') {
 
   const result = {
     fileName,
-    issuer: /chase\.com|chase card services/i.test(all) ? 'Chase'
+    issuer: /apple card is issued by|card\.apple\.com/i.test(all) ? 'Apple Card'
+      : /chase\.com|chase card services/i.test(all) ? 'Chase'
       : /american express|americanexpress/i.test(all) ? 'American Express'
       : /capital one/i.test(all) ? 'Capital One'
       : /citi(bank|cards)?\b/i.test(all) ? 'Citi'
@@ -110,12 +111,21 @@ export async function parsePdf(pdfjs, data, fileName = '') {
   const acct = all.match(/(?:Account|Card) Ending\s*(?:\d-)?(\d{4,5})\b/i)
     || all.match(/Account (?:Number|ending(?: in)?)[:\s]*(?:[X*•\d]{4}[\s-]*){0,3}(\d{4})/i)
     || all.match(/(?:XXXX|\*{4}|x{4})[\s-]*(\d{4})\b/i);
-  if (acct) result.last4 = acct[1];
+  // Apple Card statements print no card number ("account ending in" there is the paying bank account).
+  if (acct && result.issuer !== 'Apple Card') result.last4 = acct[1];
 
   const per = all.match(/Opening\/Closing Date\s*(\d{1,2}\/\d{1,2}\/\d{2,4})\s*-\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i)
     || all.match(/(?:Billing Period|Statement Period|Closing Date)[:\s]*(\d{1,2}\/\d{1,2}\/\d{2,4})\s*(?:-|to|through)\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i);
+  // Apple Card: "Nov 1 — Nov 30, 2026"
+  const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  const named = !per && all.match(/\b([A-Z][a-z]{2})[a-z]* (\d{1,2})\s*[—–-]\s*([A-Z][a-z]{2})[a-z]* (\d{1,2}),? (\d{4})/);
   if (per) { result.periodStart = toIsoDate(per[1]); result.periodEnd = toIsoDate(per[2]); }
-  else {
+  else if (named && MONTHS[named[1].toLowerCase()] && MONTHS[named[3].toLowerCase()]) {
+    const m1 = MONTHS[named[1].toLowerCase()], m2 = MONTHS[named[3].toLowerCase()], y2 = Number(named[5]);
+    const y1 = m1 > m2 ? y2 - 1 : y2;
+    result.periodStart = `${y1}-${pad(m1)}-${pad(named[2])}`;
+    result.periodEnd = `${y2}-${pad(m2)}-${pad(named[4])}`;
+  } else {
     const sd = all.match(/(?:Statement|Closing) Date:?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/i);
     if (sd) result.periodEnd = toIsoDate(sd[1]);
   }
@@ -138,14 +148,33 @@ export async function parsePdf(pdfjs, data, fileName = '') {
   }
 
   // Walk lines, tracking which section we are in.
-  let section = null; // 'credit' | 'purchase' | 'fee' | 'interest'
+  let section = null; // 'payment' | 'credit' | 'purchase' | 'fee' | 'interest' | 'installment'
   let inActivity = false;
+  let holder = null, primaryHolder = null; // Apple Card lists each cardholder's transactions separately
+  let installment = null;
   // Date (Amex marks posting dates with *), optional second date, description, amount (Amex appends a ⧫ marker).
   const TXN_RE = /^(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\*?\s+(?:(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\*?\s+)?(.+?)\s+(\(?-?\$?[\d,]*\.\d{2}\)?(?:\s?CR)?)(?:\s*[⧫♦◆*†‡])*$/;
   for (const line of lines) {
     const u = line.toUpperCase();
     if (/^ACCOUNT ACTIVITY|^TRANSACTIONS\b|^TRANSACTION DETAIL/.test(u)) inActivity = true;
-    if (/^PAYMENTS AND OTHER CREDITS|^PAYMENTS,? CREDITS|^PAYMENTS AND CREDITS|^CREDITS\b|^PAYMENTS\b/.test(u)) { section = 'credit'; continue; }
+    if (/^PAYMENTS AND OTHER CREDITS|^PAYMENTS,? CREDITS|^PAYMENTS AND CREDITS|^CREDITS\b/.test(u)) { section = 'credit'; continue; }
+    if (/^PAYMENTS\b/.test(u)) { section = 'payment'; continue; }
+    const by = line.match(/^Transactions by (.+)$/i);
+    if (by) { holder = by[1].trim(); primaryHolder ??= holder; section = 'purchase'; inActivity = true; continue; }
+    if (/^TRANSACTIONS$/.test(u)) { section = 'purchase'; continue; }
+    if (/^APPLE CARD (MONTHLY )?INSTALLMENTS\b/.test(u)) { section = 'installment'; continue; }
+    if (/^DAILY CASH\b/.test(u)) { section = null; continue; }
+    if (section === 'installment') {
+      // Bill only this month's installment, not the original financed purchase amount.
+      const start = line.match(/^(\d{1,2}\/\d{1,2}\/\d{2,4})\s+(.+?)\s+\$[\d,]+\.\d{2}$/);
+      if (start) { installment = start[2]; continue; }
+      const inst = line.match(/This month.s installment:\s*\$([\d,]+\.\d{2})/i);
+      if (inst && installment && result.periodEnd) {
+        result.transactions.push({ date: result.periodEnd, description: `${installment} (monthly installment)`, amount: parseAmount(inst[1]), kind: 'purchase' });
+        installment = null;
+      }
+      continue;
+    }
     if (/^PURCHASES?\b|^PURCHASES AND ADJUSTMENTS|^NEW CHARGES|^CHARGES\b/.test(u)) { section = 'purchase'; continue; }
     if (/^FEES CHARGED\b|^FEES\b/.test(u)) { section = 'fee'; continue; }
     if (/^INTEREST CHARGED\b/.test(u)) { section = 'interest'; continue; }
@@ -157,17 +186,20 @@ export async function parsePdf(pdfjs, data, fileName = '') {
     if (!section && !inActivity) continue;
     const date = resolveDate(m[1], closing);
     if (!date) continue;
-    const description = m[3].trim();
+    // Apple Card prints a Daily Cash column ("2%  $0.14") before the amount.
+    let description = m[3].trim().replace(/\s+\d+%\s+-?\$[\d,]*\.\d{2}$/, '');
+    if (holder && primaryHolder && holder !== primaryHolder) description += ` (${holder})`;
     const amount = parseAmount(m[4]);
     if (!Number.isFinite(amount)) continue;
     let kind;
-    if (looksLikePayment(description) && amount < 0) kind = 'payment';
+    if (amount < 0 && (section === 'payment' || looksLikePayment(description))) kind = 'payment';
     else if (section === 'fee') kind = 'fee';
     else if (section === 'interest') kind = 'interest';
     else if (amount < 0 || section === 'credit') kind = 'credit';
     else kind = 'purchase';
     // Some issuers print credits as positive numbers in a credits section.
-    const signed = section === 'credit' && amount > 0 ? -amount : amount;
+    const signed = (section === 'credit' || section === 'payment') && amount > 0 ? -amount : amount;
+    if (section === 'payment' && amount > 0) kind = 'payment';
     result.transactions.push({ date, description, amount: signed, kind });
   }
 
@@ -230,9 +262,13 @@ export function parseCsv(text, fileName = '') {
   // Chase activity CSV: Transaction Date, Post Date, Description, Category, Type, Amount, Memo (charges negative).
   // Amex activity CSV: Date, Description, [Card Member, Account #,] Amount, [Extended Details, ...] (charges positive).
   const isChase = has('post date') && has('type') && has('amount');
-  const isAmex = !isChase && (has('extended details') || has('appears on your statement as') || has('card member') || has('account #'));
+  // Apple Card CSV: Transaction Date, Clearing Date, Description, Merchant, Category, Type, Amount (USD), Purchased By.
+  const isApple = has('clearing date') && has('purchased by');
+  const isAmex = !isChase && !isApple && (has('extended details') || has('appears on your statement as') || has('card member') || has('account #'));
   if (isChase) result.issuer = 'Chase';
   if (isAmex) result.issuer = 'American Express';
+  if (isApple) result.issuer = 'Apple Card';
+  const iBy = find('purchased by');
 
   const iDate = find('transaction date', 'trans. date', 'trans date', 'date');
   const iDesc = find('description', 'appears on your statement as', 'merchant', 'payee', 'name');
@@ -262,17 +298,23 @@ export function parseCsv(text, fileName = '') {
     }
     if (!Number.isFinite(amount)) continue;
     const type = iType >= 0 ? (r[iType] || '').trim().toLowerCase() : '';
-    parsed.push({ date, description, amount, type });
+    parsed.push({ date, description, amount, type, by: iBy >= 0 ? (r[iBy] || '').trim() : '' });
     if (!result.last4 && iCard >= 0) { const m = String(r[iCard] || '').match(/(\d{4,5})\s*$/); if (m) result.last4 = m[1]; }
   }
   // Chase/Discover-style CSVs show charges as negative numbers; flip them to the app's convention.
   const negatives = parsed.filter(t => t.amount < 0).length;
-  const flip = isChase || (!isAmex && iAmt >= 0 && negatives > parsed.length / 2);
+  const flip = isChase || (!isAmex && !isApple && iAmt >= 0 && negatives > parsed.length / 2);
+  // With several cardholders (Apple Card family sharing), tag rows that aren't the main cardholder's.
+  const byCount = {};
+  for (const t of parsed) if (t.by) byCount[t.by] = (byCount[t.by] || 0) + 1;
+  const primary = Object.keys(byCount).sort((a, b) => byCount[b] - byCount[a])[0];
   for (const t of parsed) {
     const amount = flip ? -t.amount : t.amount;
+    if (t.by && t.by !== primary) t.description += ` (${t.by})`;
     let kind;
     if (t.type === 'payment' || (amount < 0 && looksLikePayment(t.description))) kind = 'payment';
     else if (t.type === 'fee') kind = 'fee';
+    else if (t.type === 'interest') kind = 'interest';
     else if (amount < 0) kind = 'credit';
     else kind = 'purchase';
     result.transactions.push({ date: t.date, description: t.description, amount: Math.round(amount * 100) / 100, kind });
