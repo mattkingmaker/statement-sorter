@@ -61,4 +61,4 @@ npm run dev
 
 ## Changing the companies
 
-Edit `src/companies.js`, then add a new migration file in `supabase/migrations/` that changes the `company` check constraint on `transactions`.
+Edit `src/companies.js` and push. The database accepts any company name. Renaming a company leaves rows already assigned under the old name.
