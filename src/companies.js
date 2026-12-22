@@ -8,4 +8,5 @@ export const COMPANIES = [
   { name: 'Rainmaker', key: '4', color: '#d97706' },
   { name: 'Personal', key: '5', color: '#64748b' },
   { name: 'HOH', key: '6', color: '#db2777' },
+  { name: 'Charity', key: '7', color: '#0891b2' },
 ];
